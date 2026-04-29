@@ -1,0 +1,105 @@
+name: PRs Resumo XLS - Multi Períodos
+
+on:
+  workflow_dispatch:
+
+jobs:
+  get_prs_resumo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Instalar dependências
+        run: npm install xlsx
+
+      - name: Gerar XLSX resumido de PRs
+        uses: actions/github-script@v6
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const XLSX = require("xlsx");
+            const OWNER = context.repo.owner;
+            const REPO = context.repo.repo;
+            const REVISOR = "AnaCarolOli";
+
+            async function gerarResumo(periodoMeses, nomeArquivo) {
+              const hoje = new Date();
+              const dataInicio = new Date();
+              dataInicio.setMonth(hoje.getMonth() - periodoMeses);
+
+              const query = `repo:${OWNER}/${REPO} is:pr created:${dataInicio.toISOString().split("T")[0]}..${hoje.toISOString().split("T")[0]}`;
+              const searchResults = await github.paginate("GET /search/issues", { q: query, per_page: 100 });
+
+              let contagemPRsReprovados = {};
+              let contagemPRsAprovados = {};
+              let contagemAutores = {};
+
+              for (const pr of searchResults) {
+                const reviews = await github.paginate(
+                  "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews",
+                  { owner: OWNER, repo: REPO, pull_number: pr.number, per_page: 100 }
+                );
+
+                const autor = pr.user.login;
+
+                for (const review of reviews) {
+                  const dataReview = new Date(review.submitted_at);
+                  if (dataReview < dataInicio || dataReview > hoje) continue;
+
+                  if (review.user.login.toLowerCase() === REVISOR.toLowerCase()) {
+                    if (review.state === "CHANGES_REQUESTED") {
+                      contagemPRsReprovados[pr.number] = (contagemPRsReprovados[pr.number] || 0) + 1;
+                      if (!contagemAutores[autor]) contagemAutores[autor] = { prsReprovados: new Set(), totalReprovacoes: 0, prsAprovados: new Set() };
+                      contagemAutores[autor].prsReprovados.add(pr.number);
+                      contagemAutores[autor].totalReprovacoes++;
+                    } else if (review.state === "APPROVED") {
+                      contagemPRsAprovados[pr.number] = 1;
+                      if (!contagemAutores[autor]) contagemAutores[autor] = { prsReprovados: new Set(), totalReprovacoes: 0, prsAprovados: new Set() };
+                      contagemAutores[autor].prsAprovados.add(pr.number);
+                    }
+                  }
+                }
+              }
+
+              const wb = XLSX.utils.book_new();
+
+              const totalPRsReprovados = Object.keys(contagemPRsReprovados).length;
+              const resumoPRsReprovados = Object.entries(contagemPRsReprovados).map(([numero, qtd]) => ({
+                Numero_PR: numero,
+                Quantidade_Reprovações: qtd
+              }));
+              resumoPRsReprovados.push({
+                Numero_PR: `Total_PRs_Reprovados_Distintos: ${totalPRsReprovados}`
+              });
+              XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(resumoPRsReprovados), "Resumo PRs Reprovados");
+
+              const totalPRsAprovados = Object.keys(contagemPRsAprovados).length;
+              const resumoPRsAprovados = Object.keys(contagemPRsAprovados).map(numero => ({
+                Numero_PR: numero
+              }));
+              resumoPRsAprovados.push({
+                Numero_PR: `Total_PRs_Aprovados_Distintos: ${totalPRsAprovados}`
+              });
+              XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(resumoPRsAprovados), "Resumo PRs Aprovados");
+
+              const resumoAutores = Object.entries(contagemAutores).map(([autor, obj]) => ({
+                Autor: autor,
+                PRs_Reprovados_Distintos: obj.prsReprovados.size,
+                Total_Reprovações: obj.totalReprovacoes,
+                PRs_Aprovados_Distintos: obj.prsAprovados.size
+              }));
+              XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(resumoAutores), "Resumo por Autor");
+
+              XLSX.writeFile(wb, nomeArquivo);
+            }
+
+            await gerarResumo(3, "resultado_prs_resumo_3_meses.xlsx");
+            await gerarResumo(6, "resultado_prs_resumo_6_meses.xlsx");
+            await gerarResumo(12, "resultado_prs_resumo_12_meses.xlsx");
+
+      - name: Upload XLSX como artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: prs-resumo-multi-periodos
+          path: |
+            resultado_prs_resumo_3_meses.xlsx
+            resultado_prs_resumo_6_meses.xlsx
+            resultado_prs_resumo_12_meses.xlsx

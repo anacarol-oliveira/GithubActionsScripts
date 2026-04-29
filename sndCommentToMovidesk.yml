@@ -1,0 +1,73 @@
+name: Send Comment as an Internal Action to the Movidesk Ticket
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+jobs:
+  add_internal_action_to_ticket:
+    if: startsWith(github.event.review.body, 'Relatório de Testes:')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Extract Ticket IDs from the Comment
+        id: extract_data
+        run: |
+          REVIEW_BODY=$(echo "${{ github.event.review.body }}" | tr -d '\r')
+
+          TICKET_IDS=$(echo "$REVIEW_BODY" | sed -n '/^Ticket:/,$p' \
+            | grep -oP 'https?://[a-zA-Z0-9./?=_-]+/Ticket/Edit/\d+' \
+            | grep -oP '\d+$' | tr '\n' ' ')
+
+          if [ -z "$TICKET_IDS" ]; then
+            echo "Nenhum ticket encontrado no comentário."
+            exit 1
+          fi
+
+          echo "Tickets encontrados: $TICKET_IDS"
+          echo "review_body<<EOF" >> $GITHUB_ENV
+          echo "$REVIEW_BODY" >> $GITHUB_ENV
+          echo "EOF" >> $GITHUB_ENV
+          echo "ticket_ids=$TICKET_IDS" >> $GITHUB_ENV
+
+      - name: Send Internal Action to Tickets in Movidesk
+        env:
+          MOVIDESK_API_TOKEN: ${{ secrets.MOVIDESK_API_TOKEN }}
+          REVIEW_BODY: ${{ env.review_body }}
+          TICKET_IDS: ${{ env.ticket_ids }}
+        run: |
+          COMMENT_TEXT=$(echo "$REVIEW_BODY" | sed -n '/^Relatório de Testes:/,$p')
+
+          HTML_COMMENT=$(echo "$COMMENT_TEXT" \
+            | sed -E 's@(https?://[a-zA-Z0-9./?=_-]+)@<a href="\1">\1</a>@g' \
+            | sed 's/%22//g' \
+            | sed ':a;N;$!ba;s/\n/<br>/g')
+
+          echo "HTML_COMMENT gerado:"
+          echo "$HTML_COMMENT"
+
+          for TICKET_ID in $TICKET_IDS; do
+            echo "Enviando comentário para o ticket $TICKET_ID..."
+
+            PAYLOAD=$(jq -n --arg description "$HTML_COMMENT" '{
+              actions: [
+                {
+                  type: 1,
+                  description: $description
+                }
+              ]
+            }')
+
+            RESPONSE=$(curl -s -o response_$TICKET_ID.json -w "%{http_code}" -X PATCH \
+              "linkmovidesk" \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD")
+
+            echo "Resposta HTTP para o ticket $TICKET_ID: $RESPONSE"
+            cat response_$TICKET_ID.json
+
+            if [ "$RESPONSE" -ne 200 ]; then
+              echo "Erro ao enviar a ação interna para o ticket $TICKET_ID."
+              exit 1
+            fi
+          done

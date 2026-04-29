@@ -1,0 +1,84 @@
+name: Check Named Components
+on:
+  pull_request:
+    types: [opened, synchronize]
+
+jobs:
+  check_component_names:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check named components
+        id: check_components
+        uses: actions/github-script@v6
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const { pull_request: pullRequest, repository } = context.payload;
+            const { owner, name: repoName } = repository;
+
+            const files = await github.rest.pulls.listFiles({
+              owner: owner.login,
+              repo: repoName,
+              pull_number: pullRequest.number
+            });
+
+            let hasImproperComponents = false;
+            let componentDetails = [];
+            const componentRegex = /(?:^ *object ([^\d]*)(\d*): ?T(\1))/i;
+
+            for (const file of files.data) {
+              if (file.status === 'removed') {
+                console.log(`Ignorando arquivo excluído: ${file.filename}`);
+                continue;
+              }
+
+              if (!file.patch || !file.filename.endsWith('.dfm')) continue;
+
+              const contentResponse = await github.rest.repos.getContent({
+                owner: owner.login,
+                repo: repoName,
+                path: file.filename,
+                ref: pullRequest.head.ref
+              });
+
+              const content = Buffer.from(contentResponse.data.content, 'base64').toString('utf-8').split('\n');
+              const diffLines = file.patch.split('\n');
+              let currentLineNumber = 0;
+
+              for (const line of diffLines) {
+                if (line.startsWith('@@')) {
+                  const match = /@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+                  if (match) currentLineNumber = parseInt(match[1], 10) - 1;
+                } else if (line.startsWith('+')) {
+                  currentLineNumber++;
+                  const fileLine = content[currentLineNumber - 1];
+                  const match = componentRegex.exec(fileLine);
+                  if (match) {
+                    hasImproperComponents = true;
+                    const fileName = file.filename.split('/').pop();
+                    componentDetails.push(`**Arquivo:** ${fileName}, **Linha:** ${currentLineNumber}, **Conteúdo:** ${fileLine.trim()}`);
+                  }
+                } else if (!line.startsWith('-')) {
+                  currentLineNumber++;
+                }
+              }
+            }
+
+            if (hasImproperComponents) {
+              const commentBody = [
+                "**Detalhes dos componentes nomeados incorretamente encontrados:**",
+                ...componentDetails
+              ].join('\n');
+
+              await github.rest.issues.createComment({
+                owner: owner.login,
+                repo: repoName,
+                issue_number: pullRequest.number,
+                body: commentBody
+              });
+
+              console.error("Contém componentes nomeados incorretamente");
+              process.exit(1);
+            } else {
+              console.log("Nenhum componente nomeado incorretamente encontrado.");
+            }

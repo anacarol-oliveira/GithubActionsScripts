@@ -1,0 +1,94 @@
+name: Add Label TODO in PR
+on:
+  pull_request:
+    types: [opened, synchronize]
+jobs:
+  add_todo_label:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check for "TODO" in PR files
+        id: check_todo
+        uses: actions/github-script@v6
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const labelName = "TODO";
+            const { pull_request: pullRequest, repository } = context.payload;
+            const { owner, name: repoName } = repository;
+            const files = await github.rest.pulls.listFiles({
+              owner: owner.login,
+              repo: repoName,
+              pull_number: pullRequest.number
+            }).then(response => response.data);
+
+            let hasTodo = false;
+            let todoDetails = [];
+            const todoRegex = /\/\/\s*TODO|--\s*TODO/i;
+
+            for (const file of files) {
+              if (file.status === 'removed') {
+                console.log(`Ignorando arquivo excluído: ${file.filename}`);
+                continue;
+              }
+
+              const contentResponse = await github.rest.repos.getContent({
+                owner: owner.login,
+                repo: repoName,
+                path: file.filename,
+                ref: pullRequest.head.ref
+              });
+
+              const content = Buffer.from(contentResponse.data.content, 'base64').toString('utf-8');
+              const lines = content.split('\n');
+              const fileName = file.filename.split('/').pop();
+              lines.forEach((line, index) => {
+                if (todoRegex.test(line)) {
+                  hasTodo = true;
+                  todoDetails.push(`**Arquivo:** ${fileName}, **Linha:** ${index + 1}, **Conteúdo:** ${line.trim()}`);
+                }
+              });
+            }
+
+            const currentLabels = await github.rest.issues.listLabelsOnIssue({
+              owner: owner.login,
+              repo: repoName,
+              issue_number: pullRequest.number
+            }).then(response => response.data.map(label => label.name));
+
+            if (hasTodo) {
+              const commentBody = [
+                "**Detalhes do TODO encontrado:**",
+                ...todoDetails
+              ].join('\n');
+              await github.rest.issues.createComment({
+                owner: owner.login,
+                repo: repoName,
+                issue_number: pullRequest.number,
+                body: commentBody
+              });
+
+              if (!currentLabels.includes(labelName)) {
+                await github.rest.issues.addLabels({
+                  owner: owner.login,
+                  repo: repoName,
+                  issue_number: pullRequest.number,
+                  labels: [labelName]
+                });
+                console.error("'TODO' label adicionada ao PR.");
+                process.exit(1);
+              } else {
+                console.error("'TODO' label já está adicionada ao PR.");
+                process.exit(1);
+              }
+            } else {
+              console.log("Nenhum 'TODO' encontrado.");
+              if (currentLabels.includes(labelName)) {
+                await github.rest.issues.removeLabel({
+                  owner: owner.login,
+                  repo: repoName,
+                  issue_number: pullRequest.number,
+                  name: labelName
+                });
+                console.log("'TODO' label removida do PR.");
+              }
+            }

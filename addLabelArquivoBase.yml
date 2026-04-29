@@ -1,0 +1,82 @@
+name: Add Label Arquivo Base to Pull Request
+on:
+  pull_request:
+    types: [opened, synchronize]
+
+jobs:
+  add_label:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash -eo pipefail
+    env:
+      NODE_VERSION: 20.x
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v2
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Add label and reviewers on pull request
+        uses: actions/github-script@v6
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const labelName = "arquivo base alterado";
+            const directoriesToCheck = ["Entidades", "Utils", ".github", "Server", "Classes"];
+            const reviewers = ["amufalo"];
+            const additionalReviewer = "Slipinir";
+
+            const { pull_request: pullRequest, repository, sender } = context.payload;
+            const { owner, name: repoName } = repository;
+            const authorLogin = pullRequest.user.login;
+
+            const files = await github.rest.pulls.listFiles({
+              owner: owner.login,
+              repo: repoName,
+              pull_number: pullRequest.number
+            }).then(response => response.data);
+
+            const hasValidModifiedFile = files.some(file => 
+              file.status !== 'added' && 
+              directoriesToCheck.some(directory => file.filename.startsWith(directory))
+            );
+
+            const currentLabels = await github.rest.issues.listLabelsOnIssue({
+              owner: owner.login,
+              repo: repoName,
+              issue_number: pullRequest.number
+            }).then(response => response.data.map(label => label.name));
+
+            if (hasValidModifiedFile && !currentLabels.includes(labelName)) {
+              let finalReviewers = reviewers;
+              if (authorLogin === "amufalo") {
+                finalReviewers = [additionalReviewer];
+              }
+
+              await github.rest.issues.addLabels({
+                owner: owner.login,
+                repo: repoName,
+                issue_number: pullRequest.number,
+                labels: [labelName]
+              });
+
+              await github.rest.pulls.requestReviewers({
+                owner: owner.login,
+                repo: repoName,
+                pull_number: pullRequest.number,
+                reviewers: finalReviewers
+              });
+
+              console.log("Arquivo base alterado. Label e revisores adicionados.");
+            } else if (!hasValidModifiedFile && currentLabels.includes(labelName)) {
+              await github.rest.issues.removeLabel({
+                owner: owner.login,
+                repo: repoName,
+                issue_number: pullRequest.number,
+                name: labelName
+              });
+              console.log("Nenhum arquivo base foi alterado. Label removida.");
+            } else if (!hasValidModifiedFile) {
+              console.log("Nenhum arquivo base foi alterado. Label não adicionada.");
+            }

@@ -1,0 +1,24 @@
+name: Listar Forms
+
+on:
+  workflow_dispatch:
+
+jobs:
+  listar_forms:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout código
+        uses: actions/checkout@v3
+
+      - name: Buscar nomes de Forms em .dfm
+        run: |
+          echo "Procurando Forms nos arquivos .dfm..."
+          grep -Rho --include="*.dfm" "Form[A-Za-z0-9_]\+" . | sort -u > forms_encontrados.txt
+          echo "Forms encontrados (únicos):"
+          cat forms_encontrados.txt
+
+      - name: Upload lista de Forms
+        uses: actions/upload-artifact@v4
+        with:
+          name: forms-encontrados
+          path: forms_encontrados.txt

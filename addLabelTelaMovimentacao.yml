@@ -1,0 +1,82 @@
+name: Add Label Movimentacao Alterada to Pull Request
+on:
+  pull_request:
+    types: [opened, synchronize]
+
+jobs:
+  add_label:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash -eo pipefail
+    env:
+      NODE_VERSION: 20.x
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v2
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Add label on pull request
+        uses: actions/github-script@v6
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const labelName = "tela movimentação alterada";
+            const filesToCheck = [
+              "UntMovimentoTransferencia.pas",
+              "UntMovimentoTransferencia.dfm",
+              "untMovimentoTransferenciaLocalizacaoEstoque.pas",
+              "untMovimentoTransferenciaLocalizacaoEstoque.dfm",
+              "UntMovimentoDevolucaoVenda.pas",
+              "UntMovimentoDevolucaoVenda.dfm",
+              "UntMovimentoDevolucaoCompra.pas",
+              "UntMovimentoDevolucaoCompra.dfm",
+              "UntMovimentoVendas.pas",
+              "UntMovimentoVendas.dfm",
+              "UntMovimentoCompra.pas",
+              "UntMovimentoCompra.dfm"
+            ];
+
+            const { pull_request: pullRequest, repository } = context.payload;
+            const { owner, name: repoName } = repository;
+
+            const files = await github.rest.pulls.listFiles({
+              owner: owner.login,
+              repo: repoName,
+              pull_number: pullRequest.number
+            });
+
+            const hasValidModifiedFile = files.data.some(file => 
+              file.status !== 'added' && 
+              filesToCheck.includes(file.filename)
+            );
+
+            const currentLabels = await github.rest.issues.listLabelsOnIssue({
+              owner: owner.login,
+              repo: repoName,
+              issue_number: pullRequest.number
+            });
+
+            const currentLabelNames = currentLabels.data.map(label => label.name);
+
+            if (hasValidModifiedFile && !currentLabelNames.includes(labelName)) {
+              await github.rest.issues.addLabels({
+                owner: owner.login,
+                repo: repoName,
+                issue_number: pullRequest.number,
+                labels: [labelName]
+              });
+
+              console.log("Tela Movimentação Alterada. Label adicionada.");
+            } else if (!hasValidModifiedFile && currentLabelNames.includes(labelName)) {
+              await github.rest.issues.removeLabel({
+                owner: owner.login,
+                repo: repoName,
+                issue_number: pullRequest.number,
+                name: labelName
+              });
+              console.log("Nenhuma Tela Movimentação foi alterada. Label removida.");
+            } else {
+              console.log("Nenhuma Tela Movimentação foi alterada. Label não adicionada.");
+            }
